@@ -201,17 +201,30 @@ async function dispatch(req:Request){
    'Chưa được cấp quyền tạo tác vụ hoặc vượt phạm vi phân công.',403);
  }
  const p=ids(b.performers),o=ids(b.observers||[]);must(p.length,'Chọn người thực hiện hoặc người nhận.');
- if(kind==='chat')must(p.length===1&&p[0]!==a.id&&!o.length);
+ if(kind==='chat')must(!p.includes(a.id)&&!o.length,'Người nhận không hợp lệ.');
  const selected=(await people()).filter(x=>(x.active||(kind!=='chat'&&x.pending_login))&&(p.includes(x.id)||o.includes(x.id)));
  must(new Set([...p,...o]).size===selected.length,'Người nhận không thuộc phạm vi tài khoản.',403);
  if(kind!=='chat'&&(await featureScope(a,kind==='task'?'tasks':'reminders','create'))==='team'){must(managedDepartments(a).length&&selected.every(p=>managesDepartment(a,p.department)),'Chỉ được giao việc cho nhân viên trong bộ phận phụ trách.',403);}
- const u=[...new Set([a.unit,...selected.map(x=>x.unit)])],label=kind==='chat'?'Trao đổi riêng':str(b.title,180);
+ const u=[...new Set([a.unit,...selected.map(x=>x.unit)])],label=kind==='chat'&&p.length===1?'Trao đổi riêng':str(b.title,180);
  must(label);const d=b.due||null;must(!d||/^\d{4}-\d{2}-\d{2}$/.test(d));
- const id=await rpc('cx_create',{t:b.id,k:kind,label,who:a.id,p,o,u,d,details:str(b.note||'',6000),pk:kind==='chat'?[a.id,p[0]].sort().join(':'):null,attachments:await attachments()});return {id};
+ const id=await rpc('cx_create',{t:b.id,k:kind,label,who:a.id,p,o,u,d,details:str(b.note||'',6000),pk:kind==='chat'&&p.length===1?[a.id,p[0]].sort().join(':'):null,attachments:await attachments()});return {id};
  }
  must(uuid(b.id));const t=checked(await client.from('cx_threads').select('*').eq('id',b.id).maybeSingle()) as Thread;
  const access=t&&await rpc('nk_check_work',{who:a.id,work_id:t.id});
  must(access,'Tác vụ ngoài phạm vi tài khoản.',403);
+ if(b.action==='deleteChat'){
+  must(req.headers.get('origin')===new URL(req.url).origin,'Nguồn yêu cầu không hợp lệ.',403);
+  must(t.kind==='chat'&&t.owner_id===a.id,'Chỉ người tạo được xóa cuộc trao đổi.',403);
+  must(await rpc('nk_delete_chat',{who:a.id,chat_id:t.id}),'Cuộc trao đổi đã thay đổi.',409);
+  return {ok:true};
+ }
+ if(b.action==='newMessages'){
+  must(Number.isSafeInteger(b.after)&&b.after>=0);
+  if(t.seq<=b.after)return {rows:[]};
+  const rows=checked(await client.from('cx_messages').select('*').eq('thread',t.id)
+   .gt('seq',b.after).order('seq',{ascending:true}).limit(100))||[];
+  return {rows};
+ }
  const editScope=t.kind==='chat'?'none':await featureScope(a,t.kind==='task'?'tasks':'reminders','edit');
  const writable=t.kind==='chat'||editScope!=='none'&&(a.admin||a.work_edit||member(t,a)||editScope==='team'||editScope==='hospital');
  // Edits from a participant still pass the existing SQL work-thread authorization.

@@ -102,7 +102,7 @@ export default function Dock(){
  const unread=Object.values(badges).reduce((a,b)=>a+b,0)+Number(events[0]?.unread_total??events.filter(e=>!e.read_at).length)
  if(!host)return null
  return createPortal(<><div className="ksnk-bell"><button type="button" ref={bell} aria-label={'Thông báo, '+unread+' tin chưa đọc'} aria-expanded={open} onClick={()=>setOpen(!open)}>Thông báo{unread>0?' ('+unread+')':''}</button>
- {open&&<section aria-label="Trung tâm thông báo" onKeyDown={e=>{if(e.key==='Escape'){setOpen(false);bell.current?.focus()}}}><header><b>Trung tâm thông báo</b><button onClick={()=>setOpen(false)}>Đóng</button></header><p><a href={link('chat')}>Tin nhắn riêng ({badges.chat||0})</a></p>
+ {open&&<section aria-label="Trung tâm thông báo" onKeyDown={e=>{if(e.key==='Escape'){setOpen(false);bell.current?.focus()}}}><header><b>Trung tâm thông báo</b><button onClick={()=>setOpen(false)}>Đóng</button></header><p><a href={link('chat')}>Tin nhắn trao đổi ({badges.chat||0})</a></p>
  <div className="ksnk-ring-controls"><p className="ksnk-ring-hint">Chuông: {sound?'Đang bật':'Đang tắt'} · khoảng 5 giây cho thông báo mới.</p>
  <label className="ksnk-ring-volume">Âm lượng <input type="range" min="20" max="100" step="10" value={volume} onChange={e=>{const next=Number(e.target.value);setVolume(next);volumeRef.current=next/100;try{localStorage.setItem(RING_VOLUME_KEY,String(next))}catch{}}} aria-label="Điều chỉnh âm lượng chuông"/><b>{volume}%</b></label>
  <button type="button" className="ksnk-ring-test" onClick={ringForFiveSeconds} disabled={!sound}>▶ Nghe thử chuông 5 giây</button></div>

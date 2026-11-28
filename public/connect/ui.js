@@ -21,7 +21,7 @@ const badge=n=>n?'<b class="badge">'+Number(n)+'</b>':'';
 const api=(action,data={})=>request('/api/connect',{action,...data});
 async function request(url,body,method='POST'){
  const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});
- const j=await r.json();if(!r.ok){if(r.status===401&&state.me){state.me=null;login()}throw Error(j.error||'Yêu cầu thất bại');}return j;
+ const j=await r.json();if(!r.ok){if(r.status===401&&state.me){state.me=null;login()}throw Object.assign(Error(j.error||'Yêu cầu thất bại'),{status:r.status});}return j;
 }
 let noticeTimer,audio,lastUnread=0;
 function notice(v){const target=$('#modal').open?$('#modalError'):$('#notice');if(!target)return;target.textContent=v;target.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>{target.hidden=true},6500);}
@@ -68,7 +68,7 @@ function dashboard(){
  const a=state.me;state.screen++;
  if(chatFrame){
   $('#dock').hidden=true;
-  $('#app').innerHTML='<section class="bar"><h2 id="heading">Trao đổi riêng</h2><div id="actions" class="actions"></div></section><nav id="tabs" hidden></nav><div id="latest" hidden></div><section id="rows" class="list"></section><div id="pager" class="actions"></div>';
+  $('#app').innerHTML='<section class="bar"><h2 id="heading">Trao đổi</h2><div id="actions" class="actions"></div></section><nav id="tabs" hidden></nav><div id="latest" hidden></div><section id="rows" class="list"></section><div id="pager" class="actions"></div>';
   paint();return;
  }
  $('#app').innerHTML='<div class="bar"><div>'+esc(units.surgery)+'</div><div class="actions"><button id="sound">'+(audio?'Tắt chuông':'Bật chuông')+'</button><select id="soundMode" aria-label="Kiểu chuông">'+options({normal:'Chuông thường',urgent:'Khẩn · lặp đến khi đọc'},localStorage.cxSoundMode||'normal')+'</select><button id="change">Đổi mã</button><button id="logout">Đăng xuất</button></div></div><section class="hero"><h1>'+'Công việc của tôi'+'</h1><p>Xin chào '+esc(a.name)+'. Theo dõi công việc và trao đổi của đơn vị.</p>'+((a.admin||a.legacy_operator)?'<a class="btn" href="/ngoai-khoa">Về trang nghiệp vụ</a>':'')+'</section><nav class="tabs" id="tabs"></nav><section class="bar"><h2 id="heading"></h2><div id="actions" class="actions"></div></section><div id="latest" class="actions" aria-live="polite"></div><section id="rows" class="list"></section><div id="pager" class="actions"></div>';
@@ -98,7 +98,7 @@ async function refresh(){
  const sum=Object.values(counts).reduce((a,b)=>a+b,0);if(sum>0&&sum<=lastUnread&&localStorage.cxSoundMode==='urgent')tone();if(sum>lastUnread){tone();notice('Có '+sum+' cập nhật chưa đọc.')}lastUnread=sum;
  state.due=Object.fromEntries(r.due.map(x=>[x.kind,Number(x.quantity)]));state.badges=counts;state.rows=r.rows;paint();
 }
-function rowTitle(t){return t.kind==='chat'?'Trao đổi với '+person(t.owner_id===state.me.id?t.performers[0]:t.owner_id):t.title;}
+function rowTitle(t){if(t.kind==='chat'&&t.performers.length>1)return t.title;return t.kind==='chat'?'Trao đổi với '+person(t.owner_id===state.me.id?t.performers[0]:t.owner_id):t.title;}
 const deadlineLabels=['Quá hạn','Hôm nay','Tuần này','Tuần sau','Trong 2 tuần','Xa hơn','Chưa có ngày','Đã xong'];
 function deadlineGroup(t){
  if(t.status==='Hoàn thành')return 7;
@@ -127,6 +127,7 @@ function paint(){
  return;
  }
  const actions=(k==='all'||k==='chat')?['chat']:[];$('#actions').innerHTML=actions.map(t=>'<button class="primary" data-new="'+t+'">'+({task:'+ Giao việc',reminder:'+ Nhắc việc',chat:'+ Trao đổi'}[t])+'</button>').join('');
+ if(actions.includes('chat'))$('#actions').insertAdjacentHTML('beforeend','<button type="button" data-new="group">+ Tạo nhóm trao đổi</button>');
  const work=k==='task'||k==='reminder',board=work&&localStorage.cxView!=='list';
  if(work){$('#actions').insertAdjacentHTML('afterbegin','<button id="viewMode">'+(board?'Dạng danh sách':'Bảng thời hạn')+'</button>');
  $('#viewMode').onclick=()=>{localStorage.cxView=board?'list':'board';paint()};}
@@ -144,7 +145,8 @@ function paint(){
  $('#pager').innerHTML=(state.offset?'<button data-step="-80">← Trang trước</button>':'')+(state.rows.length===80?'<button data-step="80">Trang sau →</button>':'');
 }
 $('#app').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
- if(b.dataset.new)compose(b.dataset.new);
+ if(['group','chat'].includes(b.dataset.new))composeChat(b.dataset.new==='group');
+ else if(b.dataset.new)compose(b.dataset.new);
  if(b.dataset.account)account(state.people.find(x=>x.id===b.dataset.account));
  if(b.dataset.open)run(()=>openThread(b.dataset.open),b);
  if(b.dataset.step){state.offset+=Number(b.dataset.step);run(refresh);}
@@ -193,6 +195,35 @@ async function upload(fd){
  const f=await api('upload',{size:file.size,mime:file.type});
  const r=await fetch(f.url,{method:'PUT',headers:{'Content-Type':file.type},body:file});if(!r.ok)throw Error('Tải tệp thất bại. Hãy thử lại.');
  result.push({name:file.name,path:f.path});}return result;
+}
+function chatSearchKey(value){
+ return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/gi,'d').toLocaleLowerCase('vi').trim();
+}
+function composeChat(group){
+ const people=state.people.filter(p=>p.active&&p.id!==state.me.id&&p.unit===state.me.unit);
+ const selected=new Set(),id=crypto.randomUUID();
+ modal(group?'Tạo nhóm trao đổi':'Trao đổi riêng','<form id="edit">'+
+  (group?'<label>Tên nhóm<input name="title" required maxlength="180"></label>':'')+
+  '<label>Tìm người trao đổi<input id="chatSearch" type="search" autocomplete="off" placeholder="Gõ tên, mã nhân viên hoặc bộ phận"></label>'+
+  '<div id="chatPeople" class="picker"></div><p id="chatSelected" aria-live="polite"></p><button type="submit" class="primary">'+(group?'Tạo nhóm trao đổi':'Mở trao đổi')+'</button></form>');
+ const list=$('#chatPeople'),search=$('#chatSearch');
+ function draw(){
+  const words=chatSearchKey(search.value).split(/\s+/);
+  const matches=people.filter(p=>words.every(w=>chatSearchKey([p.name,p.staff_code,p.department,p.username].join(' ')).includes(w)));
+  list.innerHTML=matches.map(p=>'<label><input type="'+(group?'checkbox':'radio')+'" name="recipient" value="'+esc(p.id)+'" '+(selected.has(p.id)?'checked':'')+'>'+esc([p.name,p.staff_code,p.department].filter(Boolean).join(' · '))+'</label>').join('')||'<p>Không tìm thấy nhân viên.</p>';
+  updateSelection();
+ }
+ function updateSelection(){
+  $('#chatSelected').textContent='Đã chọn ('+selected.size+'): '+people.filter(p=>selected.has(p.id)).map(p=>p.name).join(', ');
+ }
+ search.oninput=draw;
+ list.onchange=e=>{if(!group)selected.clear();if(e.target.checked)selected.add(e.target.value);else selected.delete(e.target.value);updateSelection()};
+ draw();
+ submit(async fd=>{
+  if(selected.size<(group?2:1))throw Error(group?'Chọn ít nhất hai người để tạo nhóm.':'Chọn một người trao đổi.');
+  const r=await api('create',{kind:'chat',id,title:fd.get('title'),performers:[...selected]});
+  close();await openThread(r.id);
+ });
 }
 function compose(kind){
  const direct=kind==='chat',everyone=state.people.filter(x=>(x.active||(!direct&&x.pending_login))&&(!direct||x.id!==state.me.id)&&(direct||!state.me.team_lead||state.me.admin||state.me.legacy_operator||(state.me.position_policy==='deputy'&&state.me.managed_departments?.length?state.me.managed_departments:[state.me.team_department||state.me.department||'']).some(d=>d.trim().toLocaleLowerCase('vi')===x.department?.trim().toLocaleLowerCase('vi'))));
@@ -244,7 +275,13 @@ async function openThread(id){
   (editable?'<section class="work-evidence"><strong>ẢNH / TÀI LIỆU MINH CHỨNG</strong><form id="workEvidence"><label>Chọn ảnh hoặc tài liệu<input name="files" type="file" multiple accept="image/jpeg,image/png,image/webp,.pdf,.docx,.xlsx"></label><label>Chụp ảnh trực tiếp<input name="files" type="file" accept="image/*" capture="environment"></label><small>Tối đa 3 ảnh và 1 tài liệu mỗi lần; tệp được lưu trong lịch sử trao đổi tác vụ.</small><button type="submit" class="primary">LƯU MINH CHỨNG</button></form></section>':'')+
   (canUpdate&&editable?'<label>Trạng thái<select id="progress">'+options(Object.fromEntries(statuses.map(x=>[x,x])),t.status)+'</select></label><button id="saveStatus">Lưu trạng thái</button>':field('Trạng thái',t.status))+'</div>';
  const facts=chatOnly?'':legacyView?detailForm:summaryFacts;
- modal(rowTitle(t),'<div class="phoneTabs"><button data-view="detail">Chi tiết</button><button data-view="chat">Trò chuyện</button></div><div class="split" data-view="chat">'+(chatOnly?'':legacyView?'<section class="inline-info original-pane">'+facts+'</section>':facts)+'<div class="discussion pane"><h3>'+esc(isChat?'Trao đổi riêng':t.kind==='task'?'Trò chuyện giao việc':'Trò chuyện nhắc việc')+'</h3><small>'+esc(r.members.map(x=>x.name).join(', '))+'</small><div id="stream" class="stream"><button id="older" '+(r.rows.length<50?'hidden':'')+'>Xem tin cũ hơn</button><div id="messages">'+messages(r.rows)+'</div></div><form id="send"><label>Tin nhắn<textarea name="body" maxlength="6000" placeholder="Nhập nội dung, gõ @ để nhắc tên thành viên…"></textarea></label><div id="mentions"></div>'+fileField+' <button class="primary">Gửi ➤</button></form></div></div>');
+ modal(rowTitle(t),'<div class="phoneTabs"><button data-view="detail">Chi tiết</button><button data-view="chat">Trò chuyện</button></div><div class="split" data-view="chat">'+(chatOnly?'':legacyView?'<section class="inline-info original-pane">'+facts+'</section>':facts)+'<div class="discussion pane"><h3>'+esc(isChat?(t.performers.length>1?'Nhóm trao đổi':'Trao đổi riêng'):t.kind==='task'?'Trò chuyện giao việc':'Trò chuyện nhắc việc')+'</h3><small>'+esc(r.members.map(x=>x.name).join(', '))+'</small><div id="stream" class="stream"><button id="older" '+(r.rows.length<50?'hidden':'')+'>Xem tin cũ hơn</button><div id="messages">'+messages(r.rows)+'</div></div><form id="send"><label>Tin nhắn<textarea name="body" maxlength="6000" placeholder="Nhập nội dung, gõ @ để nhắc tên thành viên…"></textarea></label><div id="mentions"></div>'+fileField+' <button class="primary">Gửi ➤</button></form></div></div>');
+ if(isChat&&t.owner_id===state.me.id){
+  const button=document.createElement('button');button.type='button';button.textContent='Xóa trao đổi';
+  $('.modalbar').append(button);
+  button.onclick=()=>{if(!confirm('Xóa cuộc trao đổi và toàn bộ tin nhắn của tất cả thành viên?'))return;
+   run(async()=>{await api('deleteChat',{id});close();notifyParent('ksnk-work-updated',id);await refresh()},button)};
+ }
  if(legacyView){
   const form=$('#edit');
   for(const name of ['title','due','note'])form.elements[name].readOnly=!editable;
@@ -313,15 +350,19 @@ async function openThread(id){
 async function updateThread(){
  const id=state.thread;if(!id||document.hidden||state.loading)return;state.loading=true;
  try{
- const r=await api('thread',{id});if(state.thread!==id||!$('#stream'))return;
+ const epoch=state.dialog;const r=await api('newMessages',{id,after:state.seq});if(state.dialog!==epoch||state.thread!==id||!$('#stream'))return;
  const fresh=r.rows.filter(x=>x.seq>state.seq),s=$('#stream'),near=s.scrollHeight-s.scrollTop-s.clientHeight<55;
  if(fresh.length){if(fresh[0].seq>state.seq+1){$('#messages').innerHTML=messages(r.rows);state.first=r.rows[0].seq;$('#older').hidden=false;}else $('#messages').insertAdjacentHTML('beforeend',messages(fresh));
  state.seq=fresh.at(-1).seq;if(near)s.scrollTop=s.scrollHeight;}
  await markSeen();
+ }catch(e){
+  if(state.thread===id&&[403,404].includes(e.status)){close();notice('Cuộc trao đổi không còn khả dụng.');await refresh();return}
+  throw e;
  }finally{state.loading=false}
 }
 let polling=false;
-async function poll(){if(!state.me||document.hidden||polling)return;polling=true;try{await updateThread();await refresh()}catch(e){notice(e.message)}finally{polling=false}}
+async function poll(){if(!state.me||document.hidden||polling)return;polling=true;try{await refresh()}catch(e){notice(e.message)}finally{polling=false}}
+setInterval(()=>{if(state.thread&&!document.hidden)run(updateThread)},2000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});setInterval(poll,12000);
 start().catch(e=>{login();if(!/đăng nhập lại/i.test(e.message))notice(e.message)});
 async function directory(){
