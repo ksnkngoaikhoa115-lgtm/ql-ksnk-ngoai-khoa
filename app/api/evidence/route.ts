@@ -7,7 +7,7 @@ import {featureScope,inFeatureScope,managedDepartments,managesDepartment} from '
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 const MAX_FILE_SIZE=8*1024*1024;
-const ALLOWED=new Set(['image/jpeg','image/png','image/webp','application/pdf','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/zip','application/x-7z-compressed','application/x-rar-compressed','application/octet-stream','application/x-msdownload']);
+const ALLOWED=new Set(['image/jpeg','image/png','image/webp','application/pdf','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
 const BUCKET=process.env.SUPABASE_STORAGE_BUCKET||'documents';
 
 function safeName(name:string){return name.normalize('NFKD').replace(/[^a-zA-Z0-9._-]+/g,'-').replace(/-+/g,'-').slice(-100)}
@@ -122,15 +122,62 @@ async function evidenceAllowed(user:Person,module:string,reference:string,editin
  return response?.data===true;
 }
 
+type UploadTicket={actor:string;module:string;ref:string;id:string;name:string;mime:string;size:number;expires:number};
+const uploadModules=new Set(['tasks','reminders','plans','violations','issues','checklists']);
+async function ticketSignature(encoded:string){
+ const secret=process.env.SUPABASE_SECRET_KEY||process.env.SUPABASE_SERVICE_ROLE_KEY||process.env.SUPABASE_SERVICE_KEY||process.env.SUPABASE_ADMIN_KEY;
+ if(!secret)throw Error('Thiếu khóa máy chủ');
+ const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret.trim()),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ return Buffer.from(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode('evidence-v1:'+encoded))).toString('base64url');
+}
+function uploadPath(t:UploadTicket){return t.module+'/'+t.ref+'/'+t.id+'-'+safeName(t.name)}
+async function signedEvidence(req:Request,user:Person,db:NonNullable<ReturnType<typeof supabaseAdmin>>){
+ const body=await req.json();
+ const fail=(error:string,status=400)=>NextResponse.json({ok:false,error},{status});
+ if(body.action==='prepare'){
+  const module=String(body.module||''),ref=String(body.legacy_id||''),name=String(body.name||''),mime=String(body.mime||''),size=Number(body.size);
+  if(!uploadModules.has(module)||!ref||ref.length>160||/[\\/\x00-\x1f]/.test(ref)||ref==='.'||ref==='..'||!name||name.length>255||!ALLOWED.has(mime)||!Number.isSafeInteger(size)||size<1||size>MAX_FILE_SIZE)return fail('Chỉ nhận ảnh JPG, PNG, WEBP, PDF, Word, Excel tối đa 8 MB.');
+  if(!await evidenceAllowed(user,module,ref,true))return fail('Minh chứng ngoài phạm vi bộ phận',403);
+  await ensureEvidenceBucket(db);
+  const t:UploadTicket={actor:user.id,module,ref,id:crypto.randomUUID(),name,mime,size,expires:Date.now()+2*60*60*1000};
+  const encoded=Buffer.from(JSON.stringify(t)).toString('base64url');
+  const {data,error}=await db.storage.from(BUCKET).createSignedUploadUrl(uploadPath(t));
+  if(error||!data)throw Error(error?.message||'Không tạo được đường dẫn tải');
+  return NextResponse.json({ok:true,url:data.signedUrl,ticket:encoded+'.'+await ticketSignature(encoded)},{headers:{'Cache-Control':'no-store'}});
+ }
+ if(body.action!=='finish')return fail('Thao tác không hợp lệ');
+ const parts=String(body.ticket||'').split('.');
+ if(parts.length!==2||parts[0].length>3000||parts[1].length>100)return fail('Phiếu tải tệp không hợp lệ');
+ const expected=await ticketSignature(parts[0]);
+ const supplied=parts[1];let diff=expected.length^supplied.length;
+ for(let i=0;i<expected.length;i++)diff|=expected.charCodeAt(i)^(supplied.charCodeAt(i)||0);
+ if(diff!==0)return fail('Phiếu tải tệp không hợp lệ',403);
+ let t:UploadTicket;try{t=JSON.parse(Buffer.from(parts[0],'base64url').toString('utf8'))}catch{return fail('Phiếu tải tệp không hợp lệ')}
+ if(t.actor!==user.id||t.expires<Date.now()||!await evidenceAllowed(user,t.module,t.ref,true))return fail('Phiên tải tệp đã hết hạn hoặc không có quyền',403);
+ const path=uploadPath(t);
+ const existing=await db.from('ksnk_evidence').select('id,file_name,mime_type,created_at,storage_path').eq('id',t.id).maybeSingle();
+ if(existing.error)throw existing.error;
+ if(existing.data){if(existing.data.storage_path!==path)return fail('Mã tệp không hợp lệ',409);const {storage_path,...file}=existing.data;return NextResponse.json({ok:true,file})}
+ const info=await db.storage.from(BUCKET).info(path);
+ if(info.error||!info.data)return fail('Chưa tìm thấy tệp tải lên. Hãy thử lại.',409);
+ const meta=info.data as {size?:number;contentType?:string;metadata?:{size?:number;mimetype?:string}};
+ const actualSize=Number(meta.size??meta.metadata?.size),actualMime=String(meta.contentType||meta.metadata?.mimetype||'').split(';')[0];
+ if(actualSize!==t.size||actualMime!==t.mime||actualSize>MAX_FILE_SIZE)return fail('Dung lượng hoặc định dạng tệp không khớp.',422);
+ const {data:record,error}=await db.from('ksnk_evidence').insert({id:t.id,module:t.module,legacy_id:t.ref,file_name:t.name,storage_path:path,mime_type:t.mime}).select('id,file_name,mime_type,created_at').single();
+ if(error){const retry=await db.from('ksnk_evidence').select('id,file_name,mime_type,created_at').eq('id',t.id).maybeSingle();if(retry.data)return NextResponse.json({ok:true,file:retry.data});throw error}
+ return NextResponse.json({ok:true,file:record});
+}
+
 export async function POST(req:Request){
  const user=await actor();if(!user)return NextResponse.json({ok:false,error:'Chưa đăng nhập'},{status:401});
  try{
   const db=supabaseAdmin();if(!db)throw new Error('SUPABASE_SERVICE_ROLE_KEY chưa cấu hình');
+  if(req.headers.get('content-type')?.includes('application/json'))return await signedEvidence(req,user,db);
   const form=await req.formData();const file=form.get('file');
   const module=String(form.get('module')||'');const legacyId=String(form.get('legacy_id')||'');
   if(!await evidenceAllowed(user,module,legacyId,true))return NextResponse.json({ok:false,error:'Minh chứng ngoài phạm vi bộ phận'},{status:403});
   if(!(file instanceof File)||!module||!legacyId)return NextResponse.json({ok:false,error:'Thiếu tệp hoặc mã công việc'},{status:400});
-  if(file.size>MAX_FILE_SIZE||!ALLOWED.has(file.type))return NextResponse.json({ok:false,error:'Chỉ nhận JPG, PNG, WEBP, PDF, DOC, DOCX, XLS, XLSX, ZIP, 7Z, RAR hoặc EXE tối đa 8 MB'},{status:400});
+  if(file.size>MAX_FILE_SIZE||!ALLOWED.has(file.type))return NextResponse.json({ok:false,error:'Chỉ nhận JPG, PNG, WEBP, PDF, DOC, DOCX, XLS, XLSX tối đa 8 MB'},{status:400});
   await ensureEvidenceBucket(db);
   const path=`${module}/${legacyId}/${crypto.randomUUID()}-${safeName(file.name)}`;
   const {error:uploadError}=await db.storage.from(BUCKET).upload(path,file,{contentType:file.type,cacheControl:'3600',upsert:false});
@@ -158,6 +205,7 @@ export async function GET(req:Request){
    const {data:file,error:downloadError}=await db.storage.from(BUCKET).download(record.storage_path);
    if(downloadError||!file){const status=String((downloadError as any)?.statusCode||(downloadError as any)?.status||'');const message=downloadError?.message||'';if(status==='404'||/not found|does not exist/i.test(message))return NextResponse.json({ok:false,error:'Có bản ghi minh chứng nhưng không tìm thấy tệp trong Storage. Cần khôi phục tệp gốc.'},{status:404});return NextResponse.json({ok:false,error:'Không tải được tệp minh chứng từ Storage.'},{status:503});}
    const inline=['image/jpeg','image/png','image/webp','application/pdf'].includes(record.mime_type);
+   if(file.size>4*1024*1024){const signed=await db.storage.from(BUCKET).createSignedUrl(record.storage_path,60,inline?{}:{download:record.file_name});if(signed.error||!signed.data)return NextResponse.json({ok:false,error:'Không tạo được liên kết tải tài liệu.'},{status:503});return new Response(null,{status:302,headers:{Location:signed.data.signedUrl,'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'}});}
    return new Response(file.stream(),{headers:{'Content-Type':record.mime_type||'application/octet-stream','Content-Disposition':`${inline?'inline':'attachment'}; filename="${safeName(record.file_name)}"; filename*=UTF-8''${encodeURIComponent(record.file_name).replace(/'/g,'%27')}`,'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff'}});
   }
   if(!await evidenceAllowed(user,module,legacyId))return NextResponse.json({ok:false,error:'Minh chứng ngoài phạm vi bộ phận'},{status:403});
