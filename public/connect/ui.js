@@ -26,8 +26,8 @@ async function request(url,body,method='POST'){
 let noticeTimer,audio,lastUnread=0;
 function notice(v){const target=$('#modal').open?$('#modalError'):$('#notice');if(!target)return;target.textContent=v;target.hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>{target.hidden=true},6500);}
 async function run(fn,button){if(button?.disabled)return;if(button)button.disabled=true;try{await fn()}catch(e){notice(e.message)}finally{if(button)button.disabled=false}}
-function close(){$('#modal').classList.remove('expanded');if($('#modal').open)$('#modal').close();state.thread=null;state.dialog++;}
-function modal(title,body){close();$('#dialogBody').innerHTML='<div class="modalbar"><h2>'+esc(title)+'</h2><button id="close">Đóng ×</button></div><p id="modalError" class="error" role="alert" hidden></p>'+body;$('#close').onclick=()=>{if(new URLSearchParams(location.search).has('detail'))window.parent.postMessage('ksnk-close-thread',location.origin);else close()};if(embeddedWork&&new URLSearchParams(location.search).has('inline'))$('#modal').show();else $('#modal').showModal();}
+function close(){$('#modal').classList.remove('expanded','connect-side');if($('#modal').open)$('#modal').close();state.thread=null;state.dialog++;}
+function modal(title,body,side=false){close();$('#modal').classList.toggle('connect-side',side);$('#dialogBody').innerHTML='<div class="modalbar"><h2>'+esc(title)+'</h2><button id="close">Đóng ×</button></div><p id="modalError" class="error" role="alert" hidden></p>'+body;$('#close').onclick=()=>{if(new URLSearchParams(location.search).has('detail'))window.parent.postMessage('ksnk-close-thread',location.origin);else close()};if(side||embeddedWork&&new URLSearchParams(location.search).has('inline'))$('#modal').show();else $('#modal').showModal();}
 $('#modal').addEventListener('cancel',()=>{state.thread=null;state.dialog++});
 function login(){
  if(window.parent!==window){window.top.location.replace('/');return;}
@@ -67,9 +67,10 @@ async function start(){
 function dashboard(){
  const a=state.me;state.screen++;
  if(chatFrame){
+  document.documentElement.classList.add('connect-chat-workspace');
   $('#dock').hidden=true;
-  $('#app').innerHTML='<section class="bar"><h2 id="heading">Trao đổi</h2><div id="actions" class="actions"></div></section><nav id="tabs" hidden></nav><div id="latest" hidden></div><section id="rows" class="list"></section><div id="pager" class="actions"></div>';
-  paint();return;
+  $('#app').innerHTML='<section class="bar"><h2 id="heading">Trao đổi</h2><div id="actions" class="actions"></div></section><nav id="tabs" hidden></nav><div id="latest" hidden></div><div class="connect-search"><label>Tìm cuộc trao đổi<input id="chatSearch" type="search" placeholder="Gõ tên người hoặc nhóm…"></label><div id="chatFilters"><button data-chatfilter="all">Tất cả</button><button data-chatfilter="unread">Chưa đọc</button><button data-chatfilter="group">Nhóm</button><button data-chatfilter="hidden">Đã ẩn</button></div></div><section id="rows" class="list"></section><div id="pager" class="actions"></div>';
+  $('#chatSearch').oninput=e=>{state.chatSearch=e.target.value;paint()};paint();return;
  }
  $('#app').innerHTML='<div class="bar"><div>'+esc(units.surgery)+'</div><div class="actions"><button id="sound">'+(audio?'Tắt chuông':'Bật chuông')+'</button><select id="soundMode" aria-label="Kiểu chuông">'+options({normal:'Chuông thường',urgent:'Khẩn · lặp đến khi đọc'},localStorage.cxSoundMode||'normal')+'</select><button id="change">Đổi mã</button><button id="logout">Đăng xuất</button></div></div><section class="hero"><h1>'+'Công việc của tôi'+'</h1><p>Xin chào '+esc(a.name)+'. Theo dõi công việc và trao đổi của đơn vị.</p>'+((a.admin||a.legacy_operator)?'<a class="btn" href="/ngoai-khoa">Về trang nghiệp vụ</a>':'')+'</section><nav class="tabs" id="tabs"></nav><section class="bar"><h2 id="heading"></h2><div id="actions" class="actions"></div></section><div id="latest" class="actions" aria-live="polite"></div><section id="rows" class="list"></section><div id="pager" class="actions"></div>';
  if($('#scope'))$('#scope').onchange=e=>{state.scope=e.target.value;state.offset=0;dashboard();run(refresh)};
@@ -131,7 +132,13 @@ function paint(){
  const work=k==='task'||k==='reminder',board=work&&localStorage.cxView!=='list';
  if(work){$('#actions').insertAdjacentHTML('afterbegin','<button id="viewMode">'+(board?'Dạng danh sách':'Bảng thời hạn')+'</button>');
  $('#viewMode').onclick=()=>{localStorage.cxView=board?'list':'board';paint()};}
+ const hiddenKey='cxHiddenChat:'+state.me.id;
+ const hidden=(()=>{try{return JSON.parse(localStorage.getItem(hiddenKey)||'[]')}catch{return []}})();
  const card=({item:t,unread})=>{
+ if(t.kind==='chat'&&chatFrame){
+  const title=rowTitle(t),group=t.performers.length>1,own=t.owner_id===state.me.id;
+  return '<div class="connect-conversation"><button class="connect-open" data-open="'+esc(t.id)+'"><span class="connect-avatar">'+esc(group?'♟':title.replace(/^Trao đổi với /,'').slice(0,2).toUpperCase())+'</span><span class="connect-conversation-copy"><strong>'+esc(title)+' '+badge(unread)+'</strong><small>'+esc(t.latest_message||'Chưa có tin nhắn')+'</small></span></button><div class="connect-row-actions">'+(hidden.includes(t.id)?'<button data-hidechat="'+esc(t.id)+'">Hiện lại</button>':'<button data-hidechat="'+esc(t.id)+'" title="Ẩn khỏi danh sách cá nhân">Ẩn</button>')+(own?'<button data-deletechat="'+esc(t.id)+'" class="connect-danger" title="Xóa trao đổi cho tất cả thành viên">Xóa trao đổi</button>':'')+'</div></div>';
+ }
  const member=[t.owner_id,...t.performers,...t.observers].includes(state.me.id);
  return '<div class="row"><div><small>'+names[t.kind]+' · '+esc(t.units.map(x=>units[x]).join(' / '))+'</small><strong>'+esc(rowTitle(t))+' '+badge(unread)+'</strong><small>'+esc(t.status)+' · '+esc(t.performers.map(person).join(', '))+(t.due&&t.due<=new Date(Date.now()+7*3600000).toISOString().slice(0,10)&&t.status!=='Hoàn thành'?' · <b class="late">Đến hạn / quá hạn</b>':'')+(t.due?' · Hạn '+esc(t.due.split('-').reverse().join('/')):'')+'</small>'+(member&&t.latest_message?'<p>'+esc(t.latest_message)+'</p>':'')+'</div>'+(member?'<button data-open="'+t.id+'">Mở</button>':'<button data-open="'+t.id+'">Xem tiến độ</button>')+'</div>';
  };
@@ -141,13 +148,16 @@ function paint(){
  const items=state.rows.filter(r=>deadlineGroup(r.item)===i).sort((a,b)=>(a.item.due||'').localeCompare(b.item.due||''));
  return '<section class="lane"><h3>'+label+' · '+items.length+'</h3>'+items.map(card).join('')+'</section>'}).join('')+'</div>';
  $('.deadlineGrid').scrollLeft=left;
- }else $('#rows').innerHTML=state.rows.map(card).join('')||'<div class="empty">Chưa có nội dung trong phạm vi đang chọn.</div>';
+ }else {const filtered=chatFrame?state.rows.filter(({item:t,unread})=>{const f=state.chatFilter||'all';return (f==='hidden'?hidden.includes(t.id):!hidden.includes(t.id))&&(f!=='unread'||unread>0)&&(f!=='group'||t.performers.length>1)&&(!state.chatSearch||chatSearchKey(rowTitle(t)+' '+t.performers.map(person).join(' ')).includes(chatSearchKey(state.chatSearch)))}):state.rows;$('#rows').innerHTML=filtered.map(card).join('')||'<div class="empty">Chưa có nội dung phù hợp.</div>';document.querySelectorAll('[data-chatfilter]').forEach(b=>b.classList.toggle('active',b.dataset.chatfilter===(state.chatFilter||'all')));}
  $('#pager').innerHTML=(state.offset?'<button data-step="-80">← Trang trước</button>':'')+(state.rows.length===80?'<button data-step="80">Trang sau →</button>':'');
 }
 $('#app').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
  if(['group','chat'].includes(b.dataset.new))composeChat(b.dataset.new==='group');
  else if(b.dataset.new)compose(b.dataset.new);
  if(b.dataset.account)account(state.people.find(x=>x.id===b.dataset.account));
+ if(b.dataset.chatfilter){state.chatFilter=b.dataset.chatfilter;paint();return}
+ if(b.dataset.hidechat){const key='cxHiddenChat:'+state.me.id;let ids=[];try{ids=JSON.parse(localStorage.getItem(key)||'[]')}catch{};localStorage.setItem(key,JSON.stringify(ids.includes(b.dataset.hidechat)?ids.filter(x=>x!==b.dataset.hidechat):[...ids,b.dataset.hidechat]));if(state.thread===b.dataset.hidechat)close();paint();return}
+ if(b.dataset.deletechat){if(confirm('Xóa cuộc trao đổi và toàn bộ tin nhắn của tất cả thành viên?'))run(async()=>{await api('deleteChat',{id:b.dataset.deletechat});if(state.thread===b.dataset.deletechat)close();notifyParent('ksnk-work-updated',b.dataset.deletechat);await refresh()},b);return}
  if(b.dataset.open)run(()=>openThread(b.dataset.open),b);
  if(b.dataset.step){state.offset+=Number(b.dataset.step);run(refresh);}
 });
@@ -280,9 +290,9 @@ async function openThread(id){
   (editable?'<section class="work-evidence"><strong>ẢNH / TÀI LIỆU MINH CHỨNG</strong><form id="workEvidence"><label>Chọn ảnh hoặc tài liệu<input name="files" type="file" multiple accept="image/*,.pdf,.docx,.xlsx"></label><label>Chụp ảnh trực tiếp<input name="files" type="file" accept="image/*" capture="environment"></label><small>Tối đa 3 ảnh và 1 tài liệu mỗi lần; tệp được lưu trong lịch sử trao đổi tác vụ.</small><button type="submit" class="primary">LƯU MINH CHỨNG</button></form></section>':'')+
   (canUpdate&&editable?'<label>Trạng thái<select id="progress">'+options(Object.fromEntries(statuses.map(x=>[x,x])),t.status)+'</select></label><button id="saveStatus">Lưu trạng thái</button>':field('Trạng thái',t.status))+'</div>';
  const facts=chatOnly?'':legacyView?detailForm:summaryFacts;
- modal(rowTitle(t),'<div class="phoneTabs"><button data-view="detail">Chi tiết</button><button data-view="chat">Trò chuyện</button></div><div class="split" data-view="chat">'+(chatOnly?'':legacyView?'<section class="inline-info original-pane">'+facts+'</section>':facts)+'<div class="discussion pane"><h3>'+esc(isChat?(t.performers.length>1?'Nhóm trao đổi':'Trao đổi riêng'):t.kind==='task'?'Trò chuyện giao việc':'Trò chuyện nhắc việc')+'</h3><small>'+esc(r.members.map(x=>x.name).join(', '))+'</small><div id="stream" class="stream"><button id="older" '+(r.rows.length<50?'hidden':'')+'>Xem tin cũ hơn</button><div id="messages">'+messages(r.rows)+'</div></div><form id="send"><label>Tin nhắn<textarea name="body" maxlength="6000" placeholder="Nhập nội dung, gõ @ để nhắc tên thành viên…"></textarea></label><div id="mentions"></div>'+fileField+' <button class="primary">Gửi ➤</button></form></div></div>');
+ modal(rowTitle(t),'<div class="phoneTabs"><button data-view="detail">Chi tiết</button><button data-view="chat">Trò chuyện</button></div><div class="split" data-view="chat">'+(chatOnly?'':legacyView?'<section class="inline-info original-pane">'+facts+'</section>':facts)+'<div class="discussion pane"><h3>'+esc(isChat?(t.performers.length>1?'Nhóm trao đổi':'Trao đổi riêng'):t.kind==='task'?'Trò chuyện giao việc':'Trò chuyện nhắc việc')+'</h3><small>'+esc(r.members.map(x=>x.name).join(', '))+'</small><div id="stream" class="stream"><button id="older" '+(r.rows.length<50?'hidden':'')+'>Xem tin cũ hơn</button><div id="messages">'+messages(r.rows)+'</div></div><form id="send"><label>Tin nhắn<textarea name="body" maxlength="6000" placeholder="Nhập nội dung, gõ @ để nhắc tên thành viên…"></textarea></label><div id="mentions"></div>'+fileField+' <button class="primary">Gửi ➤</button></form></div></div>',isChat&&chatFrame);
  if(isChat&&t.owner_id===state.me.id){
-  const button=document.createElement('button');button.type='button';button.textContent='Xóa trao đổi';
+  const button=document.createElement('button');button.type='button';button.textContent='Xóa trao đổi';button.className='connect-danger';
   $('.modalbar').append(button);
   button.onclick=()=>{if(!confirm('Xóa cuộc trao đổi và toàn bộ tin nhắn của tất cả thành viên?'))return;
    run(async()=>{await api('deleteChat',{id});close();notifyParent('ksnk-work-updated',id);await refresh()},button)};
