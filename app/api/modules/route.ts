@@ -1030,6 +1030,6 @@ export async function POST(req:Request){const user=await actor();if(!user)return
  }
  const created=await db().rpc('nk_create_work',{sheet,fields:data,who:user.id});
  if(created.error)throw created.error;
- return NextResponse.json({ok:true,row_no:created.data,id:text(data.ID||data['MÃ NHẮC VIỆC'])});
+ return NextResponse.json({ok:true,row_no:created.data,id:text(data.ID||data['MÃ NHẮC VIỆC']),person:moduleName==='reminders'?data['NGƯỜI LIÊN QUAN']:undefined,assigner:chosen});
  }const rowNo=await saveRow(sheet,Number(body.row_no)||undefined,data);return NextResponse.json({ok:true,row_no:rowNo,id:text(data['Mã phiếu']||data['Mã KH']||data['Mã VP']||data['Mã TT']||data['MÃ NHẮC VIỆC']||data.ID||'')});
  }catch(error){console.error('[modules:post]',error);return NextResponse.json({ok:false,error:error instanceof Error?error.message:'Không lưu được dữ liệu'},{status:503});}}
