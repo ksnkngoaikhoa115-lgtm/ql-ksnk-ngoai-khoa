@@ -208,7 +208,12 @@ async function upload(fd){
  const result=[];
  for(const file of selected){
  const f=await api('upload',{size:file.size,mime:file.type});
- const r=await fetch(f.url,{method:'PUT',headers:{'Content-Type':file.type},body:file});if(!r.ok)throw Error('Tải tệp thất bại. Hãy thử lại.');
+ const chunk=2*1024*1024,parts=Math.ceil(file.size/chunk);let sent=false;
+ if(parts>1){try{const fd=new FormData();fd.append('cacheControl','3600');fd.append('',file);const r=await fetch(f.url,{method:'PUT',headers:{'x-upsert':'false'},body:fd,signal:AbortSignal.timeout(30000)});sent=r.ok;}catch{}}
+ if(!sent){for(let i=0;i<parts;i++){
+  const fd=new FormData();fd.append('action','uploadProxy');fd.append('path',f.path);fd.append('size',String(file.size));fd.append('mime',file.type);fd.append('index',String(i));fd.append('file',file.slice(i*chunk,(i+1)*chunk,file.type),file.name);
+  let failure;for(let attempt=0;attempt<3;attempt++){try{const r=await fetch('/api/connect',{method:'POST',body:fd,signal:AbortSignal.timeout(45000)});if(!r.ok){const j=await r.json().catch(()=>({}));throw Error('HTTP '+r.status+' · '+(j.error||'Không tải được tệp'))}failure=null;break}catch(e){failure=e;if(/^HTTP (400|401|403|422)\b/.test(e.message))throw e;if(attempt<2)await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));}}if(failure)throw failure;
+ }if(parts>1)await api('uploadAssemble',{path:f.path,size:file.size,mime:file.type});}
  result.push({name:file.name,path:f.path});}return result;
 }
 function chatSearchKey(value){

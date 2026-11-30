@@ -20,7 +20,8 @@ type Thread={source_row:number;id:string;title:string;owner_id:string;performers
 function member(t:Thread,a:Person){return (t.units.length===1&&t.units[0]===unit&&a.unit===unit)&&[t.owner_id,...t.performers,...t.observers].includes(a.id)}
 async function dispatch(req:Request){
  const a=await actor();must(a,'Vui lòng đăng nhập lại.',401);
- const b=await req.json(),client=db(),files=client.storage.from('connect-files');
+ const multipart=req.headers.get('content-type')?.includes('multipart/form-data')?await req.formData():null;
+ const b= multipart?{action:String(multipart.get('action')||''),path:String(multipart.get('path')||''),mime:String(multipart.get('mime')||''),size:Number(multipart.get('size')),index:Number(multipart.get('index'))}:await req.json(),client=db(),files=client.storage.from('connect-files');
  const scope=unit;
  must(!b.scope||b.scope===scope);
  const rpc=async(name:string,args:Record<string,unknown>)=>checked(await client.rpc(name,args));
@@ -176,6 +177,29 @@ async function dispatch(req:Request){
  const sources=new Map(fields.map(row=>[Number(row.id),row.data as Record<string,unknown>]));
  const normalized=(rows as Array<{item:Record<string,unknown>;unread:number}>).map(row=>{const source=sources.get(Number(row.item.source_row));return row.item.kind==='task'&&source&&effectiveTaskCompleted(source)?{...row,item:{...row.item,status:'Hoàn thành'}}:row;});
  return {due,rows:normalized,badges,latest};
+ }
+ if(b.action==='uploadProxy'||b.action==='uploadAssemble'){
+  must(a.unit===unit&&typeof b.path==='string'&&b.path.startsWith(a.id+'/')&&uuid(b.path.split('/')[1])&&b.path.split('/').length===2,'Đường dẫn tệp không hợp lệ.',403);
+  must(mime.includes(b.mime)&&Number.isInteger(b.size)&&b.size>0&&b.size<=8388608,'Tệp không hợp lệ.');
+  const chunk=2*1024*1024,count=Math.ceil(b.size/chunk),partPath=(i:number)=>b.path+'.parts/'+i;
+  const stored=await files.info(b.path);
+  const infoMatches=(info:any,size:number)=>Number(info?.size??info?.metadata?.size)===size&&String(info?.contentType||info?.metadata?.mimetype||'').split(';')[0]===b.mime;
+  if(stored.data){must(infoMatches(stored.data,b.size),'Tệp không khớp.',409);return {ok:true};}
+  if(b.action==='uploadProxy'){
+   const file=multipart?.get('file'),i=b.index,expected=Math.min(chunk,b.size-i*chunk);
+   must(Number.isInteger(i)&&i>=0&&i<count&&file instanceof File&&file.size===expected&&file.type===b.mime,'Phần tệp không hợp lệ.');
+   const destination=count===1?b.path:partPath(i);
+   const result=await files.upload(destination,file,{contentType:b.mime,cacheControl:'3600',upsert:false});
+   if(result.error){const prior=await files.info(destination);must(prior.data&&infoMatches(prior.data,expected),'Chưa lưu được phần tệp.',503);}
+   return {ok:true};
+  }
+  must(count>1,'Chưa nhận được tệp.',409);
+  const pieces:Uint8Array[]=[];
+  for(let i=0;i<count;i++){const item=await files.download(partPath(i));must(item.data,'Chưa nhận đủ các phần của tệp.',409);const bytes=new Uint8Array(await item.data.arrayBuffer());must(bytes.length===Math.min(chunk,b.size-i*chunk),'Dung lượng phần tệp không hợp lệ.');pieces.push(bytes);}
+  const result=await files.upload(b.path,Buffer.concat(pieces),{contentType:b.mime,cacheControl:'3600',upsert:false});
+  if(result.error){const prior=await files.info(b.path);must(prior.data&&infoMatches(prior.data,b.size),'Chưa ghép được tệp.',503);}
+  const cleanup=await files.remove(Array.from({length:count},(_,i)=>partPath(i)));if(cleanup.error)console.warn('connect upload cleanup failed');
+  return {ok:true};
  }
  if(b.action==='upload'){
  must(mime.includes(b.mime)&&Number.isInteger(b.size)&&b.size>0&&b.size<=8388608,'Tệp không đúng định dạng hoặc vượt 8 MB.');

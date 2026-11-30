@@ -165,7 +165,7 @@ async function processEvidence(body:Record<string,any>,user:Person,db:NonNullabl
  const cleanup=async()=>{if(partCount>1){const result=await store.remove(Array.from({length:partCount},(_,i)=>partPath(i)));if(result.error)console.warn('[evidence:cleanup]',{module:t.module,code:'PART_CLEANUP_FAILED'});}};
  const existing=await db.from('ksnk_evidence').select('id,file_name,mime_type,created_at,storage_path').eq('id',t.id).maybeSingle();
  if(existing.error)throw existing.error;
- if(existing.data){if(existing.data.storage_path!==path)return fail('Mã tệp không hợp lệ',409);if(body.action==='proxy')return NextResponse.json({ok:true});const {storage_path,...file}=existing.data;return NextResponse.json({ok:true,file})}
+ if(existing.data){if(existing.data.storage_path!==path)return fail('Mã tệp không hợp lệ',409);if(body.action==='proxy')return NextResponse.json({ok:true});if(body.action==='assemble')await cleanup();const {storage_path,...file}=existing.data;return NextResponse.json({ok:true,file})}
  // Same-origin authenticated upload, in small bounded chunks so the Vercel
  // request body never exceeds its standard limit. Retry uses the same ticket/path.
  if(body.action==='proxy'){
