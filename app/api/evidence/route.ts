@@ -7,6 +7,7 @@ import {featureScope,inFeatureScope,managedDepartments,managesDepartment} from '
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 const MAX_FILE_SIZE=8*1024*1024;
+const PROXY_CHUNK_SIZE=2*1024*1024;
 const ALLOWED=new Set(['image/jpeg','image/png','image/webp','application/pdf','application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
 const BUCKET=process.env.SUPABASE_STORAGE_BUCKET||'documents';
 
@@ -133,6 +134,9 @@ async function ticketSignature(encoded:string){
 function uploadPath(t:UploadTicket){return t.module+'/'+t.ref+'/'+t.id+'-'+safeName(t.name)}
 async function signedEvidence(req:Request,user:Person,db:NonNullable<ReturnType<typeof supabaseAdmin>>){
  const body=await req.json();
+ return await processEvidence(body,user,db);
+}
+async function processEvidence(body:Record<string,any>,user:Person,db:NonNullable<ReturnType<typeof supabaseAdmin>>,part?:File){
  const fail=(error:string,status=400)=>NextResponse.json({ok:false,error},{status});
  if(body.action==='prepare'){
   const module=String(body.module||''),ref=String(body.legacy_id||''),name=String(body.name||''),mime=String(body.mime||''),size=Number(body.size);
@@ -145,7 +149,7 @@ async function signedEvidence(req:Request,user:Person,db:NonNullable<ReturnType<
   if(error||!data)throw Error(error?.message||'Không tạo được đường dẫn tải');
   return NextResponse.json({ok:true,url:data.signedUrl,ticket:encoded+'.'+await ticketSignature(encoded)},{headers:{'Cache-Control':'no-store'}});
  }
- if(body.action!=='finish')return fail('Thao tác không hợp lệ');
+ if(!['finish','proxy','assemble'].includes(body.action))return fail('Thao tác không hợp lệ');
  const parts=String(body.ticket||'').split('.');
  if(parts.length!==2||parts[0].length>3000||parts[1].length>100)return fail('Phiếu tải tệp không hợp lệ');
  const expected=await ticketSignature(parts[0]);
@@ -155,16 +159,43 @@ async function signedEvidence(req:Request,user:Person,db:NonNullable<ReturnType<
  let t:UploadTicket;try{t=JSON.parse(Buffer.from(parts[0],'base64url').toString('utf8'))}catch{return fail('Phiếu tải tệp không hợp lệ')}
  if(t.actor!==user.id||t.expires<Date.now()||!await evidenceAllowed(user,t.module,t.ref,true))return fail('Phiên tải tệp đã hết hạn hoặc không có quyền',403);
  const path=uploadPath(t);
+ const store=db.storage.from(BUCKET);
+ const partCount=Math.ceil(t.size/PROXY_CHUNK_SIZE);
+ const partPath=(index:number)=>`${t.module}/${t.ref}/.parts-${t.id}/${index}`;
+ const cleanup=async()=>{if(partCount>1){const result=await store.remove(Array.from({length:partCount},(_,i)=>partPath(i)));if(result.error)console.warn('[evidence:cleanup]',{module:t.module,code:'PART_CLEANUP_FAILED'});}};
  const existing=await db.from('ksnk_evidence').select('id,file_name,mime_type,created_at,storage_path').eq('id',t.id).maybeSingle();
  if(existing.error)throw existing.error;
- if(existing.data){if(existing.data.storage_path!==path)return fail('Mã tệp không hợp lệ',409);const {storage_path,...file}=existing.data;return NextResponse.json({ok:true,file})}
- const info=await db.storage.from(BUCKET).info(path);
+ if(existing.data){if(existing.data.storage_path!==path)return fail('Mã tệp không hợp lệ',409);if(body.action==='proxy')return NextResponse.json({ok:true});const {storage_path,...file}=existing.data;return NextResponse.json({ok:true,file})}
+ // Same-origin authenticated upload, in small bounded chunks so the Vercel
+ // request body never exceeds its standard limit. Retry uses the same ticket/path.
+ if(body.action==='proxy'){
+  const index=Number(body.index),size=Math.min(PROXY_CHUNK_SIZE,t.size-index*PROXY_CHUNK_SIZE);
+  if(!Number.isInteger(index)||index<0||index>=partCount||!part||part.size!==size||part.type!==t.mime)return fail('Phần tệp không hợp lệ',400);
+  const destination=partCount===1?path:partPath(index);
+  const upload=await store.upload(destination,part,{contentType:t.mime,cacheControl:'3600',upsert:false});
+  if(upload.error){
+   const prior=await store.info(destination);const m=prior.data as {size?:number;metadata?:{size?:number}}|null;
+   if(prior.error||Number(m?.size??m?.metadata?.size)!==size){console.error('[evidence:proxy]',{module:t.module,code:'STORAGE_WRITE_FAILED'});return fail('Máy chủ chưa lưu được phần tệp. Hãy thử lại.',503);}
+  }
+  return NextResponse.json({ok:true});
+ }
+ if(body.action==='assemble'&&partCount>1){
+  const final=await store.info(path);
+  if(!final.data){
+   const pieces:Uint8Array[]=[];
+   for(let i=0;i<partCount;i++){const piece=await store.download(partPath(i));if(piece.error||!piece.data)return fail('Chưa nhận đủ các phần của tệp. Hãy thử lại.',409);const bytes=new Uint8Array(await piece.data.arrayBuffer());if(bytes.length!==Math.min(PROXY_CHUNK_SIZE,t.size-i*PROXY_CHUNK_SIZE))return fail('Dung lượng phần tệp không hợp lệ',422);pieces.push(bytes);}
+   const upload=await store.upload(path,Buffer.concat(pieces),{contentType:t.mime,cacheControl:'3600',upsert:false});
+   if(upload.error){const check=await store.info(path);if(!check.data){console.error('[evidence:assemble]',{module:t.module,code:'STORAGE_WRITE_FAILED'});return fail('Chưa ghép được tệp minh chứng. Hãy thử lại.',503);}}
+  }
+ }
+ const info=await store.info(path);
  if(info.error||!info.data)return fail('Chưa tìm thấy tệp tải lên. Hãy thử lại.',409);
  const meta=info.data as {size?:number;contentType?:string;metadata?:{size?:number;mimetype?:string}};
  const actualSize=Number(meta.size??meta.metadata?.size),actualMime=String(meta.contentType||meta.metadata?.mimetype||'').split(';')[0];
  if(actualSize!==t.size||actualMime!==t.mime||actualSize>MAX_FILE_SIZE)return fail('Dung lượng hoặc định dạng tệp không khớp.',422);
  const {data:record,error}=await db.from('ksnk_evidence').insert({id:t.id,module:t.module,legacy_id:t.ref,file_name:t.name,storage_path:path,mime_type:t.mime}).select('id,file_name,mime_type,created_at').single();
- if(error){const retry=await db.from('ksnk_evidence').select('id,file_name,mime_type,created_at').eq('id',t.id).maybeSingle();if(retry.data)return NextResponse.json({ok:true,file:retry.data});throw error}
+ if(error){const retry=await db.from('ksnk_evidence').select('id,file_name,mime_type,created_at').eq('id',t.id).maybeSingle();if(retry.data){await cleanup();return NextResponse.json({ok:true,file:retry.data})}throw error}
+ if(body.action==='assemble')await cleanup();
  return NextResponse.json({ok:true,file:record});
 }
 
@@ -174,6 +205,7 @@ export async function POST(req:Request){
   const db=supabaseAdmin();if(!db)throw new Error('SUPABASE_SERVICE_ROLE_KEY chưa cấu hình');
   if(req.headers.get('content-type')?.includes('application/json'))return await signedEvidence(req,user,db);
   const form=await req.formData();const file=form.get('file');
+  if(form.get('action')==='proxy')return await processEvidence({action:'proxy',ticket:String(form.get('ticket')||''),index:Number(form.get('index'))},user,db,file instanceof File?file:undefined);
   const module=String(form.get('module')||'');const legacyId=String(form.get('legacy_id')||'');
   if(!await evidenceAllowed(user,module,legacyId,true))return NextResponse.json({ok:false,error:'Minh chứng ngoài phạm vi bộ phận'},{status:403});
   if(!(file instanceof File)||!module||!legacyId)return NextResponse.json({ok:false,error:'Thiếu tệp hoặc mã công việc'},{status:400});
@@ -185,7 +217,7 @@ export async function POST(req:Request){
   const {data:record,error}=await db.from('ksnk_evidence').insert({module,legacy_id:legacyId,file_name:file.name,storage_path:path,mime_type:file.type}).select('id,file_name,mime_type,created_at').single();
   if(error){await db.storage.from(BUCKET).remove([path]);throw error;}
   return NextResponse.json({ok:true,file:record});
- }catch(e){return NextResponse.json({ok:false,error:e instanceof Error?e.message:String(e)},{status:500});}
+ }catch(e){console.error('[evidence:post]',{code:'UPLOAD_FAILED',type:e instanceof Error?e.name:'UnknownError'});return NextResponse.json({ok:false,error:e instanceof Error?e.message:String(e)},{status:500});}
 }
 
 export async function GET(req:Request){
