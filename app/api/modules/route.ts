@@ -6,7 +6,7 @@ import {requireManagerEvaluation,evaluationCompletesTask,effectiveTaskCompleted}
 import {NextResponse} from 'next/server';
 import {actor,canOperateLegacy} from '../../../lib/auth';
 import {buildLeavePlanning} from '../../../lib/leave-policy';
-import {featureScope,inFeatureScope,managedDepartments,managesDepartment} from '../../../lib/feature-permissions';
+import {featureMatrix,featureScope,inFeatureScope,managedDepartments,managesDepartment} from '../../../lib/feature-permissions';
 import {supabaseAdmin} from '../../../lib/supabase';
 
 export const runtime='nodejs';
@@ -564,6 +564,7 @@ export async function GET(req:Request){const viewer=await actor();if(!viewer)ret
     safe.monthlySummary=[];
   }
   if(moduleName==='staff'){
+    safe.staffActions=(await featureMatrix(viewer)).staff;
     safe.leavePlan=(result.leavePlan||[]).filter((x:AnyRecord)=>same(x.department,department));
     safe.contractAlerts=(result.contractAlerts||[]).filter((x:AnyRecord)=>teamScope||same(x.name,ownName));
   }
@@ -618,6 +619,7 @@ export async function GET(req:Request){const viewer=await actor();if(!viewer)ret
   }
  }
  const result:AnyRecord=await buildModule(moduleName,grantedFilters);
+ if(moduleName==='staff')result.staffActions=(await featureMatrix(viewer)).staff;
  if(viewFeature&&viewScope!==null&&viewScope!=='hospital'){
   const ownDept=text(viewer.team_department||viewer.department);
   result.departments=[ownDept];
@@ -769,6 +771,11 @@ export async function POST(req:Request){const user=await actor();if(!user)return
    if(requestedDept&&!same(requestedDept,dept))return NextResponse.json({ok:false,error:'Bộ phận của tiêu chí khác mẫu phiếu gốc.'},{status:403});
    if(original&&oldDept&&!same(oldDept,dept))return NextResponse.json({ok:false,error:'Không được chuyển tiêu chí/KPI sang mẫu phiếu thuộc bộ phận khác.'},{status:403});
   }
+  if(['checklistConfig','checklistCriterion'].includes(moduleName)){
+   if(original&&!same(original['Mã phiếu'],input.formCode||input['Mã phiếu']||original['Mã phiếu']))
+    return NextResponse.json({ok:false,error:'Không được chuyển tiêu chí hoặc cấu hình sang mẫu phiếu khác.'},{status:403});
+   body.department=dept;
+  }
   if(moduleName==='checklistForm'&&original&&requestedDept&&!same(oldDept,requestedDept))
    return NextResponse.json({ok:false,error:'Không được chuyển mẫu phiếu sang bộ phận khác.'},{status:403});
   const staffId=original?text(original['Mã NV']):text(input.staffId||input['Mã NV']);
@@ -801,8 +808,15 @@ export async function POST(req:Request){const user=await actor();if(!user)return
   const person=pick(old,['Họ tên','Người thực hiện','Người phụ trách','Nhân viên'])||text(body.person||body.owner);
   if(!inFeatureScope(user,scope,dept,pick(old,['Mã NV']),person))
    return NextResponse.json({ok:false,error:'Không được sửa báo cáo ngoài phạm vi.'},{status:403});
+  if(op==='inline'){
+   const reportEdit=await featureScope(user,'reports','edit');
+   if(!inFeatureScope(user,reportEdit,dept,pick(old,['Mã NV']),person))
+    return NextResponse.json({ok:false,error:'Ngoài quyền sửa báo cáo.'},{status:403});
+   if(Number(body.row_no)>0&&!existing)return NextResponse.json({ok:false,error:'Không tìm thấy dòng báo cáo.'},{status:404});
+  }
   if(existing&&body.department&&!same(body.department,dept))
    return NextResponse.json({ok:false,error:'Không được chuyển bản ghi sang bộ phận khác.'},{status:403});
+  if(op==='inline')return NextResponse.json({ok:true,...await inlineUpdate({...body,department:dept,...(existing?{row_no:existing.row_no}:{})})});
  }
  if(['tasks','reminders'].includes(moduleName)&&['save','daily','delete'].includes(op)){
   const action=op==='delete'?'delete':Number(body.row_no)>0?'edit':'create';
@@ -985,10 +999,14 @@ export async function POST(req:Request){const user=await actor();if(!user)return
      return NextResponse.json({ok:false,error:'Tổ trưởng chỉ được nhắc nhân viên trong bộ phận mình.'},{status:403});
    }
   }
- }if(moduleName==='reminders'){if(!text(data['TIÊU ĐỀ NHẮC VIỆC']).trim())throw Error('Tiêu đề nhắc việc là bắt buộc.');if(!/^\d{4}-\d{2}-\d{2}$/.test(text(data['NGÀY NHẮC'])))throw Error('Ngày nhắc là bắt buộc.');if(workRights&&(await featureScope(user,'reminders','edit'))==='self'&&!same(data['NGƯỜI LIÊN QUAN'],pick(workRights.row.data,['NGƯỜI LIÊN QUAN','Người liên quan']))&&!same(data['NGƯỜI LIÊN QUAN'],user.name))return NextResponse.json({ok:false,error:'Chỉ được đổi nhắc việc cá nhân về chính mình.'},{status:403});}if(moduleName==='plans'){const owner=text(data['Người phụ trách']).trim();if(!owner)throw new Error('Người phụ trách là bắt buộc. Hãy chọn một nhân sự từ danh sách trước khi lưu.');const staffList=getStaff(await readSheet(S.staff));const ownerRecord=staffList.find(person=>same(person.name,owner));if(!ownerRecord)throw new Error('Người phụ trách phải được chọn từ danh sách nhân viên.');data['Người phụ trách']=ownerRecord.name;data['Bộ phận']=ownerRecord.department||text(data['Bộ phận']);const from=ymd(data['Từ ngày']);const to=ymd(data['Đến ngày']);if(!from||!to)throw new Error('Kế hoạch phải có đầy đủ Từ ngày và Đến ngày.');if(to<from)throw new Error('Đến ngày không được trước Từ ngày.');if(text(body.weekday)&&text(body.type).toUpperCase()!=='THÁNG'){const date=new Date(`${from}T00:00:00`);const weekday=String(date.getDay()===0?7:date.getDay());if(weekday!==text(body.weekday))throw new Error('Thứ đã chọn không khớp với ngày thực hiện.');}}if(moduleName==='reminders'&&!TASK_REMINDER_STATUSES.includes(text(data['TRẠNG THÁI']))&&!same(data['TRẠNG THÁI'],'ĐÃ HOÀN THÀNH'))throw new Error('Trạng thái nhắc việc không hợp lệ.');if(moduleName==='violations'){const staffList=getStaff(await readSheet(S.staff));const selectedStaff=staffList.find(x=>same(x.name,data['Họ tên'])||same(x.id,data['Mã NV']));if(!selectedStaff)throw new Error('Nhân viên phải được chọn từ danh mục nhân viên.');const catalogDepartments=departmentOptions(await readSheet(S.departments),staffList);if(text(data['Bộ phận'])&&!catalogDepartments.some(x=>same(x,data['Bộ phận'])))throw new Error('Bộ phận phải được chọn từ danh mục bộ phận.');const sourceStatuses=(await readSheet(S.violations)).map(row=>pick(row.data,['Trạng thái'])).filter(Boolean);const allowedStatuses=[...new Set([...VIOLATION_STATUSES,...sourceStatuses])];if(!allowedStatuses.some(x=>same(x,data['Trạng thái'])))throw new Error('Trạng thái vi phạm không hợp lệ.');const recorder=staffList.find(x=>same(x.name,data['Người ghi nhận'])||same(x.id,data['Người ghi nhận']));if(!recorder)throw new Error('Người ghi nhận phải được chọn từ danh mục nhân viên.');data['Mã NV']=selectedStaff.id||data['Mã NV']||'';data['Họ tên']=selectedStaff.name;data['Bộ phận']=text(data['Bộ phận'])||selectedStaff.department||'';data['Người ghi nhận']=recorder.name;}if(moduleName==='violationError'){const staffList=getStaff(await readSheet(S.staff));const catalogDepartments=departmentOptions(await readSheet(S.departments),staffList);if(!text(data['Tên lỗi']))throw new Error('Tên lỗi không được để trống.');if(!text(data['Bộ phận'])||!catalogDepartments.some(x=>same(x,data['Bộ phận'])))throw new Error('Bộ phận của danh mục lỗi phải được chọn từ danh mục bộ phận.');const sourceErrors=await readSheet(S.errors);const allowedLevels=[...new Set([...VIOLATION_ERROR_LEVELS,...sourceErrors.map(row=>pick(row.data,['Mức độ']))].filter(Boolean))];const allowedStatuses=[...new Set([...VIOLATION_ERROR_STATUSES,...sourceErrors.map(row=>pick(row.data,['Trạng thái']))].filter(Boolean))];if(!allowedLevels.some(x=>same(x,data['Mức độ'])))throw new Error('Mức độ lỗi không hợp lệ.');if(!allowedStatuses.some(x=>same(x,data['Trạng thái'])))throw new Error('Trạng thái danh mục lỗi không hợp lệ.');const duplicate=sourceErrors.find(row=>row.row_no!==Number(body.row_no)&&same(pick(row.data,['Mã lỗi']),data['Mã lỗi']));if(duplicate)throw new Error('Mã lỗi đã tồn tại, hệ thống không cho lưu trùng.');}if(moduleName==='staff'){
+ }if(moduleName==='reminders'){if(!text(data['TIÊU ĐỀ NHẮC VIỆC']).trim())throw Error('Tiêu đề nhắc việc là bắt buộc.');if(!/^\d{4}-\d{2}-\d{2}$/.test(text(data['NGÀY NHẮC'])))throw Error('Ngày nhắc là bắt buộc.');if(workRights&&(await featureScope(user,'reminders','edit'))==='self'&&!same(data['NGƯỜI LIÊN QUAN'],pick(workRights.row.data,['NGƯỜI LIÊN QUAN','Người liên quan']))&&!same(data['NGƯỜI LIÊN QUAN'],user.name))return NextResponse.json({ok:false,error:'Chỉ được đổi nhắc việc cá nhân về chính mình.'},{status:403});}if(moduleName==='plans'){const owner=text(data['Người phụ trách']).trim();if(!owner)throw new Error('Người phụ trách là bắt buộc. Hãy chọn một nhân sự từ danh sách trước khi lưu.');const staffList=getStaff(await readSheet(S.staff));const ownerRecord=staffList.find(person=>same(person.name,owner));if(!ownerRecord)throw new Error('Người phụ trách phải được chọn từ danh sách nhân viên.');const planScope=await featureScope(user,'plans',Number(body.row_no)>0?'edit':'create');if(!inFeatureScope(user,planScope,ownerRecord.department,ownerRecord.id,ownerRecord.name))return NextResponse.json({ok:false,error:'Người phụ trách kế hoạch ngoài phạm vi.'},{status:403});data['Người phụ trách']=ownerRecord.name;data['Bộ phận']=ownerRecord.department||text(data['Bộ phận']);const from=ymd(data['Từ ngày']);const to=ymd(data['Đến ngày']);if(!from||!to)throw new Error('Kế hoạch phải có đầy đủ Từ ngày và Đến ngày.');if(to<from)throw new Error('Đến ngày không được trước Từ ngày.');if(text(body.weekday)&&text(body.type).toUpperCase()!=='THÁNG'){const date=new Date(`${from}T00:00:00`);const weekday=String(date.getDay()===0?7:date.getDay());if(weekday!==text(body.weekday))throw new Error('Thứ đã chọn không khớp với ngày thực hiện.');}}if(moduleName==='reminders'&&!TASK_REMINDER_STATUSES.includes(text(data['TRẠNG THÁI']))&&!same(data['TRẠNG THÁI'],'ĐÃ HOÀN THÀNH'))throw new Error('Trạng thái nhắc việc không hợp lệ.');if(moduleName==='violations'){const staffList=getStaff(await readSheet(S.staff));const selectedStaff=staffList.find(x=>same(x.name,data['Họ tên'])||same(x.id,data['Mã NV']));if(!selectedStaff)throw new Error('Nhân viên phải được chọn từ danh mục nhân viên.');const catalogDepartments=departmentOptions(await readSheet(S.departments),staffList);if(text(data['Bộ phận'])&&!catalogDepartments.some(x=>same(x,data['Bộ phận'])))throw new Error('Bộ phận phải được chọn từ danh mục bộ phận.');const sourceStatuses=(await readSheet(S.violations)).map(row=>pick(row.data,['Trạng thái'])).filter(Boolean);const allowedStatuses=[...new Set([...VIOLATION_STATUSES,...sourceStatuses])];if(!allowedStatuses.some(x=>same(x,data['Trạng thái'])))throw new Error('Trạng thái vi phạm không hợp lệ.');const recorder=staffList.find(x=>same(x.name,data['Người ghi nhận'])||same(x.id,data['Người ghi nhận']));if(!recorder)throw new Error('Người ghi nhận phải được chọn từ danh mục nhân viên.');data['Mã NV']=selectedStaff.id||data['Mã NV']||'';data['Họ tên']=selectedStaff.name;data['Bộ phận']=text(data['Bộ phận'])||selectedStaff.department||'';data['Người ghi nhận']=recorder.name;}if(moduleName==='violationError'){const staffList=getStaff(await readSheet(S.staff));const catalogDepartments=departmentOptions(await readSheet(S.departments),staffList);if(!text(data['Tên lỗi']))throw new Error('Tên lỗi không được để trống.');if(!text(data['Bộ phận'])||!catalogDepartments.some(x=>same(x,data['Bộ phận'])))throw new Error('Bộ phận của danh mục lỗi phải được chọn từ danh mục bộ phận.');const sourceErrors=await readSheet(S.errors);const allowedLevels=[...new Set([...VIOLATION_ERROR_LEVELS,...sourceErrors.map(row=>pick(row.data,['Mức độ']))].filter(Boolean))];const allowedStatuses=[...new Set([...VIOLATION_ERROR_STATUSES,...sourceErrors.map(row=>pick(row.data,['Trạng thái']))].filter(Boolean))];if(!allowedLevels.some(x=>same(x,data['Mức độ'])))throw new Error('Mức độ lỗi không hợp lệ.');if(!allowedStatuses.some(x=>same(x,data['Trạng thái'])))throw new Error('Trạng thái danh mục lỗi không hợp lệ.');const duplicate=sourceErrors.find(row=>row.row_no!==Number(body.row_no)&&same(pick(row.data,['Mã lỗi']),data['Mã lỗi']));if(duplicate)throw new Error('Mã lỗi đã tồn tại, hệ thống không cho lưu trùng.');}if(moduleName==='staff'){
   const code=text(data['Mã NV']),name=text(data['Họ và tên']);
   if(!code||!name)throw new Error('Mã NV và Họ tên là bắt buộc.');
   const existing=body.row_no?await readRow(S.staff,Number(body.row_no)):null;
+  const staffScope=await featureScope(user,'staff',existing?'edit':'create');
+  if(!inFeatureScope(user,staffScope,data['Bộ phận'],code,name)||
+    (existing&&!same(existing.data['Bộ phận'],data['Bộ phận'])&&staffScope!=='hospital'))
+   return NextResponse.json({ok:false,error:'Nhân sự ngoài phạm vi phụ trách.'},{status:403});
   if(existing&&!same(code,pick(existing.data,['Mã NV'])))throw new Error('Mã NV đã liên kết tài khoản. Không thể đổi trực tiếp, hãy đối chiếu bằng quản trị.');
   const roster=await readSheet(S.staff);
   if(roster.some(row=>row.row_no!==Number(body.row_no)&&same(code,pick(row.data,['Mã NV']))))throw new Error('Mã NV đã có trong danh mục nhân sự.');
