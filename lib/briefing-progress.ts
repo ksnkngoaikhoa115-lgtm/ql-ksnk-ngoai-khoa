@@ -10,14 +10,14 @@ export function departmentProgress(rows:Record<string,unknown>[]):ProgressRow[]{
 }
 
 // Use counts on one axis. The total includes completed and overdue tasks.
-export function addProgressChart(deck:any,slide:any,rows:ProgressRow[]){
+export function addProgressChart(deck:any,slide:any,rows:ProgressRow[],palette:string[]=['50799C','178476','BC3949']){
  slide.addChart(deck.ChartType.bar,[
   {name:'Tổng giao',labels:rows.map(r=>r.department),values:rows.map(r=>r.total)},
   {name:'Hoàn thành',labels:rows.map(r=>r.department),values:rows.map(r=>r.done)},
   {name:'Quá hạn',labels:rows.map(r=>r.department),values:rows.map(r=>r.overdue)}
  ],{x:.8,y:2.35,w:11.75,h:4.4,barDir:'bar',barGrouping:'clustered',showLegend:true,legendPos:'b',
   catAxisLabelFontSize:12,valAxisLabelFontSize:10,valAxisMinVal:0,showValue:true,dataLabelPosition:'outEnd',
-  dataLabelFormatCode:'0',showCatName:false,showSerName:false,chartColors:['50799C','178476','BC3949']})
+  dataLabelFormatCode:'0',showCatName:false,showSerName:false,chartColors:palette})
 }
 
 export function briefingMetrics(s:Record<string,number>){

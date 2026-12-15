@@ -33,7 +33,41 @@ function login(){
  if(window.parent!==window){window.top.location.replace('/');return;}
  document.querySelector('nk-work-alerts')?.remove();
  close();$('#dock').hidden=true;$('#identity').textContent='Điều hành KSNK';
- $('#app').innerHTML='<form id="login" class="card login"><p>Không gian làm việc nội bộ</p><h1>Đăng nhập nhân viên</h1><p>Sử dụng tài khoản do quản trị viên cấp.</p><label>Đơn vị đăng nhập<select name="unit">'+options(units,'surgery')+'</select></label><label>Tên đăng nhập<input required name="username" autocomplete="username"></label><label>Mã đăng nhập<input required type="password" name="password" autocomplete="current-password"></label><p class="error" id="loginError"></p><button class="primary">Đăng nhập</button><small>Mất mã? Liên hệ quản trị viên để được cấp lại.</small></form>';
+ $('#app').innerHTML=`
+  <div class="signin">
+   <section class="intro">
+    <div class="institution"><b>115</b><span>Bệnh viện Ngoại khoa<br>Nghệ An</span></div>
+    <div class="sign-art" aria-hidden="true">
+     <svg viewBox="0 0 360 276" fill="none">
+      <defs>
+       <linearGradient id="glass" x2=".7" y2="1"><stop stop-color="#86ffde"/><stop offset="1" stop-color="#14b8b0"/></linearGradient>
+       <linearGradient id="depth" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#256eca"/><stop offset="1" stop-color="#0d315e"/></linearGradient>
+      </defs>
+      <g stroke="#69c5ff" stroke-opacity=".32" transform="translate(180,138)">
+       <circle r="132"/><circle r="111" stroke-dasharray="3 7"/><circle r="91" fill="#398be3" fill-opacity=".19"/>
+       <path d="M-180 0H-141L-129 -17L-110 21L-98 0H-63M63 0H115L125 -12L139 13L153 0H180" stroke="#6ee6e0" stroke-opacity=".9" stroke-width="2"/>
+      </g>
+      <g fill="#77e8dc"><circle cx="80" cy="52" r="4"/><circle cx="308" cy="169" r="4"/><path d="M277 53h8v-8h5v8h8v5h-8v8h-5v-8h-8zM57 194h7v-7h4v7h7v4h-7v7h-4v-7h-7z"/></g>
+      <path d="M180 49q29 22 73 30v59q0 55-73 93-73-38-73-93V79q44-8 73-30Z" fill="url(#depth)" stroke="#75cfef" stroke-width="2"/>
+      <path d="M180 62q26 19 61 26v48q0 48-61 81-61-33-61-81V88q35-7 61-26Z" fill="url(#glass)"/>
+      <path d="M151 136l20 20 40-44" stroke="#103665" stroke-linecap="round" stroke-linejoin="round" stroke-width="13"/>
+     </svg>
+    </div>
+    <div><span class="sign-label">Hệ thống quản lý</span><h1>Kiểm soát<br>nhiễm khuẩn</h1></div>
+   </section>
+   <form id="login" class="login">
+    <div class="mobile-unit">KSNK 115 · Ngoại khoa Nghệ An</div>
+    <h2>Đăng nhập</h2><p>Dùng tài khoản nhân viên của bệnh viện.</p>
+    <label>Đơn vị<select name="unit">${options(units,'surgery')}</select></label>
+    <label>Tên đăng nhập<input required name="username" placeholder="Nhập tên đăng nhập" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+    <label>Mã đăng nhập<input required type="password" name="password" placeholder="Nhập mã đăng nhập" autocomplete="current-password" id="passcode"></label>
+    <label class="reveal"><input type="checkbox" id="reveal"> Hiện mã đăng nhập</label>
+    <p class="error" id="loginError" role="alert"></p>
+    <button type="submit" class="primary">Đăng nhập <span aria-hidden="true">→</span></button>
+    <small>Quên mã đăng nhập? Liên hệ quản trị viên để được cấp lại.</small>
+   </form>
+  </div>`;
+ $('#reveal').onchange=e=>{$('#passcode').type=e.currentTarget.checked?'text':'password'};
  $('#login').onsubmit=e=>{e.preventDefault();const form=e.currentTarget;run(async()=>{try{const data=Object.fromEntries(new FormData(form));await request('/api/auth',data);localStorage.cxUnit=data.unit;await start()}catch(err){$('#loginError').textContent=err.message}},form.querySelector('button'))};
 }
 async function start(){

@@ -1,4 +1,5 @@
 'use client'
+import {getTheme,themeKeys,type ThemeKey} from '../lib/report-themes'
 import dynamic from 'next/dynamic'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {columns,dimensions,ranked,colors,defaults,identify,levels,severity,type Dimension,type Mark,type Metric} from '../lib/matrix'
@@ -6,6 +7,7 @@ const Chart=dynamic(()=>import('./MatrixChart'),{ssr:false})
 const charts={table:'Bảng chi tiết',stack:'Thanh chồng 100%',bar:'Cột nhóm',horizontal:'Thanh ngang',donut:'Donut tổng hợp',line:'Đường theo ngày',area:'Vùng theo ngày',heat:'Bản đồ nhiệt',pareto:'Pareto'}
 const fmt=(n:number|null)=>n===null?'—':n.toLocaleString('vi-VN',{maximumFractionDigits:1})+'%'
 export default function MatrixExplorer({marks,form,code,filters,canExport}:{marks:Mark[];form:string;code:string;filters:Record<string,string>;canExport:boolean}){
+ const [theme,chooseTheme]=useState<ThemeKey>('ocean')
  const chartRef=useRef<HTMLDivElement>(null)
  const [scale,setScale]=useState(defaults),[dim,setDim]=useState<Dimension>('criterion'),[kind,setKind]=useState('stack'),[limit,setLimit]=useState(10),[mode,setMode]=useState<'count'|'rate'>('rate'),[selected,select]=useState<string|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false)
  useEffect(()=>{let active=true;fetch('/api/settings/matrix').then(async r=>{const v=await r.json();if(!r.ok)throw Error(v.error);if(active){setScale({...defaults,...v.scale});setDim(v.scale.mode)}}).catch(e=>{if(active)setError(e.message)});return()=>{active=false}},[])
@@ -21,7 +23,7 @@ export default function MatrixExplorer({marks,form,code,filters,canExport}:{mark
    if(needsImage&&(!chartImage||!chartImage.startsWith('data:image/png;base64,')))
     throw Error('Biểu đồ chưa vẽ xong. Hãy thử xuất lại sau khi biểu đồ hiển thị.')
    const chartCaption=[dimensions[dimension],charts[kind as keyof typeof charts]||kind,limit?'Top '+limit:'Tất cả'].join(' · ')
-   const response=await fetch('/api/report/matrix-export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({format,filters,code,dimension,kind,limit,mode,chartImage,chartCaption})})
+   const response=await fetch('/api/report/matrix-export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({theme,format,filters,code,dimension,kind,limit,mode,chartImage,chartCaption})})
    if(!response.ok)throw Error('Không xuất được báo cáo. Hãy kiểm tra quyền và kết nối.')
    const url=URL.createObjectURL(await response.blob());const a=document.createElement('a');a.href=url;a.download=code+'-ma-tran.'+format;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000)
   }catch(e){setError(String(e))}finally{setBusy(false)}
@@ -33,8 +35,8 @@ export default function MatrixExplorer({marks,form,code,filters,canExport}:{mark
  {rows.length>0&&!['table','heat'].includes(kind)&&<div ref={chartRef} data-export-chart="matrix" data-chart-caption={[dimensions[dimension],charts[kind as keyof typeof charts]||kind,limit?'Top '+limit:'Tất cả',mode==='rate'?'Cảnh báo theo tỷ lệ không đạt':'Cảnh báo theo số lỗi'].join(' · ')}>
   <Chart rows={rows} kind={kind} percent={true}/>
  </div>}
- <div className="table-wrap"><table><thead><tr>{columns.map(c=><th key={c}>{c}</th>)}</tr></thead><tbody>{rows.map(r=><tr key={r.key}><td><button onClick={()=>select(selected===r.key?null:r.key)}>{r.label}</button></td><td>{r.key}</td><td>{r.forms}</td><td>{r.total}</td><td>{r.pass}</td><td>{r.fail}</td><td>{r.poor}</td><td>{r.errors}</td><td>{fmt(r.passRate)}</td><td>{fmt(r.errorRate)}</td><td style={{borderLeft:'8px solid '+(scale.colors[severity(r,mode,scale)]||'#aaa'),background:kind==='heat'?(scale.colors[severity(r,mode,scale)]||'#aaa')+'40':undefined}}>{tag(r)}</td></tr>)}</tbody></table></div>
+ <div className="table-wrap"><table><thead><tr>{columns.map(c=><th key={c}>{c}</th>)}</tr></thead><tbody>{rows.map(r=><tr key={r.key}><td><button data-label="criterion" onClick={()=>select(selected===r.key?null:r.key)}>{r.label}</button></td><td>{r.key}</td><td>{r.forms}</td><td>{r.total}</td><td>{r.pass}</td><td>{r.fail}</td><td>{r.poor}</td><td>{r.errors}</td><td>{fmt(r.passRate)}</td><td>{fmt(r.errorRate)}</td><td style={{borderLeft:'8px solid '+(scale.colors[severity(r,mode,scale)]||'#aaa'),background:kind==='heat'?(scale.colors[severity(r,mode,scale)]||'#aaa')+'40':undefined}}>{tag(r)}</td></tr>)}</tbody></table></div>
  {!rows.length&&<p>Chưa có dữ liệu giám sát trong kỳ.</p>}
  {selected!==null&&<details open><summary>Lịch sử chấm</summary><ul>{marks.filter(m=>identify(m,dimension)[0]===selected).map(m=><li key={m.row_no}>{[m.date,m.formId,m.name,m.content,m.result||'Chưa đánh giá'].join(' · ')}</li>)}</ul></details>}
- {canExport&&rows.length>0&&<div><button disabled={busy} onClick={()=>download('xlsx')}>Xuất Excel</button> <button disabled={busy} onClick={()=>download('pptx')}>Xuất PowerPoint</button></div>}{error&&<p role="alert">{error}</p>}</section>
+ {canExport&&rows.length>0&&<div className="nk-matrix-export"><label>Màu PowerPoint <select value={theme} onChange={e=>chooseTheme(e.target.value as ThemeKey)}>{themeKeys.map(k=><option value={k} key={k}>{getTheme(k).name}</option>)}</select></label><button disabled={busy} onClick={()=>download('xlsx')}>Xuất Excel</button> <button disabled={busy} onClick={()=>download('pptx')}>Xuất PowerPoint</button></div>}{error&&<p role="alert">{error}</p>}</section>
 }

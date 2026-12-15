@@ -14,14 +14,24 @@
     "test": "node tests/evidence-evaluation.cjs && node tests/team-plan-evidence.cjs && node tests/violation-evidence.cjs && node tests/report-matrix.cjs && node tests/report-chart-capture.cjs && node tests/report-evidence-export.cjs && node tests/report-permissions.mjs && node tests/work-approval.mjs && node tests/team-scope.mjs && node tests/feature-permissions.mjs && node tests/report-matrix-grants.mjs && node tests/role-default-permissions.mjs && node tests/report-delegation-grants.mjs && node tests/work-delegation-sql.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "5.3.2",
+    "@radix-ui/react-dialog": "1.3.4",
+    "@radix-ui/react-slot": "1.5.3",
     "@supabase/supabase-js": "2.57.4",
     "bcryptjs": "3.0.2",
     "chart.js": "^4.6.1",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
     "exceljs": "^4.4.0",
+    "framer-motion": "12.43.0",
+    "lucide-react": "0.468.0",
     "next": "15.5.25",
     "pptxgenjs": "^4.0.1",
     "react": "19.1.1",
-    "react-dom": "19.1.1"
+    "react-dom": "19.1.1",
+    "react-is": "19.1.10",
+    "recharts": "3.11.3",
+    "tailwind-merge": "2.6.0"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.17",
@@ -29,7 +39,10 @@
     "@types/react": "19.1.16",
     "@types/react-dom": "19.1.9",
     "@typescript-eslint/parser": "^8.73.0",
+    "autoprefixer": "10.7.1",
     "eslint": "^9.39.5",
+    "postcss": "8.5.35",
+    "tailwindcss": "3.4.17",
     "typescript": "5.7.2"
   }
 }
